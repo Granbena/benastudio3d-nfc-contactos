@@ -7,6 +7,8 @@ import {
   Save, ShieldCheck, Sparkles, UserRound, XCircle
 } from 'lucide-react';
 import './styles.css';
+import { normalizeRole, roleError, roleVcardLines, hoursError, hoursPayload, visibleHours } from './contact-settings.js';
+import { BusinessHoursEditor, HoursSummary } from './BusinessHours.jsx';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
@@ -53,7 +55,7 @@ function randomAccessCode() {
 function emptyCompany() {
   return {
     name: '', slug: '', access_code: randomAccessCode(), logo_text: '', tagline: '', address: '',
-    website: '', instagram: '', enabled: true, profile_limit: 1, ...DEFAULT_COMPANY_BRAND
+    website: '', instagram: '', enabled: true, profile_limit: 1, business_hours: null, show_business_hours: false, ...DEFAULT_COMPANY_BRAND
   };
 }
 
@@ -213,6 +215,7 @@ function CompanyForm({ code }) {
   async function submit(e) {
     e.preventDefault(); setError('');
     if (sending || sent || company?.can_submit !== true) return;
+    if (roleError(form.role)) return setError(roleError(form.role));
     if (!form.consent) return setError('Debes aceptar la autorización para enviar la solicitud.');
     setSending(true);
     const { data, error: submitError } = await supabase.functions.invoke('nfc-submit-contact', {
@@ -220,7 +223,7 @@ function CompanyForm({ code }) {
         access_code: decodeURIComponent(code).toUpperCase(),
         first_name: form.first_name,
         last_name: form.last_name,
-        role: form.role,
+        role: normalizeRole(form.role),
         phone: form.phone,
         email: form.email,
         linkedin: form.linkedin,
@@ -281,7 +284,7 @@ function CompanyForm({ code }) {
             <Field label="Nombre" value={form.first_name} onChange={v => setForm({ ...form, first_name: v })} required />
             <Field label="Apellidos" value={form.last_name} onChange={v => setForm({ ...form, last_name: v })} required />
           </div>
-          <Field label="Cargo" value={form.role} onChange={v => setForm({ ...form, role: v })} placeholder="Ej. Directora Jurídica" required />
+          <Field label="Cargo (opcional)" value={form.role || ''} onChange={v => setForm({ ...form, role: v })} placeholder="Ej. Directora Jurídica" />
           <div className="two-cols">
             <Field label="Teléfono (opcional)" type="tel" value={form.phone} onChange={v => setForm({ ...form, phone: v })} placeholder="+56 9…" />
             <Field label="Correo (opcional)" type="email" value={form.email} onChange={v => setForm({ ...form, email: v })} />
@@ -422,7 +425,7 @@ function ContactCard({ company, contact, preview = false }) {
   const whatsappHref = whatsappUrl(contact.phone);
   function saveVcard() {
     if (preview) return;
-    const lines = ['BEGIN:VCARD', 'VERSION:3.0', `N:${contact.last_name};${contact.first_name};;;`, `FN:${name}`, `ORG:${company.name}`, `TITLE:${contact.role}`];
+    const lines = ['BEGIN:VCARD', 'VERSION:3.0', `N:${contact.last_name};${contact.first_name};;;`, `FN:${name}`, `ORG:${company.name}`, ...roleVcardLines(contact.role)];
     if (contact.phone && (showCall || showWhatsApp)) lines.push(`TEL;TYPE=CELL:${contact.phone}`);
     if (contact.email) lines.push(`EMAIL;TYPE=INTERNET:${contact.email}`);
     if (company.website) lines.push(`URL:${cleanUrl(company.website)}`);
@@ -437,7 +440,7 @@ function ContactCard({ company, contact, preview = false }) {
       <CompanyIdentity company={company} />
     </header>
     <section className="contact-profile">
-      <h1>{name}</h1><p>{contact.role || 'Cargo profesional'}</p>
+      <h1>{name}</h1>{normalizeRole(contact.role) && <p>{normalizeRole(contact.role)}</p>}
     </section>
     <button className="save-contact" onClick={saveVcard} disabled={preview}><Plus size={19} /> Guardar contacto</button>
     {actionCount > 0 && <nav className={`quick-actions actions-${actionCount}`}>
@@ -453,6 +456,7 @@ function ContactCard({ company, contact, preview = false }) {
       {company.instagram && <a href={preview ? undefined : cleanUrl(company.instagram)} target="_blank" rel="noreferrer"><Instagram size={19} /><span>Instagram</span></a>}
       {contact.linkedin && <a href={preview ? undefined : cleanUrl(contact.linkedin)} target="_blank" rel="noreferrer"><Linkedin size={19} /><span>LinkedIn</span></a>}
     </div>
+    <HoursSummary groups={visibleHours(company)} />
     <footer><span className="contact-footer-brand"><span className="creator-b">B</span> Creado por BenaStudio3D</span><button className="privacy-link" onClick={() => go('/privacidad')}>Privacidad</button></footer>
   </article>;
 }
@@ -510,6 +514,8 @@ function AdminDashboard({ session }) {
 
   async function createCompany(e) {
     e.preventDefault(); setNotice('');
+    if (newCompany.show_business_hours && !newCompany.business_hours) return setNotice('Configura primero el horario de atención.');
+    if (hoursError(newCompany.business_hours)) return setNotice(hoursError(newCompany.business_hours));
     if (!validProfileLimit(newCompany.profile_limit)) return setNotice('Perfiles contratados debe ser un entero mínimo de 1.');
     const companySlug = newCompany.slug || slugify(newCompany.name);
     let logoUrl = newCompany.logo_url || null;
@@ -518,7 +524,7 @@ function AdminDashboard({ session }) {
     } catch (uploadError) {
       return setNotice(uploadError.message);
     }
-    const payload = { ...newCompany, profile_limit: Number(newCompany.profile_limit), logo_url: logoUrl, slug: companySlug, access_code: newCompany.access_code.toUpperCase() };
+    const payload = { ...newCompany, ...hoursPayload(newCompany), profile_limit: Number(newCompany.profile_limit), logo_url: logoUrl, slug: companySlug, access_code: newCompany.access_code.toUpperCase() };
     const { error } = await supabase.from('nfc_companies').insert(payload);
     if (error) return setNotice('No se pudo crear la empresa. Revisa que el código y la dirección sean únicos.');
     setNewCompany(emptyCompany()); setNewLogoFile(null);
@@ -546,7 +552,7 @@ function AdminDashboard({ session }) {
         <div className="admin-list">{contacts.length === 0 ? <p className="empty">Aún no hay solicitudes.</p> : contacts.map(contact => {
           const company = companyFor(contact.company_id);
           const publicUrl = contact.public_id && ['published','nfc_programmed','delivered'].includes(contact.status) ? `${window.location.origin}/c/${contact.public_id}` : '';
-          return <article className="request-card" key={contact.id}><div className="request-avatar">{initials(contact.first_name, contact.last_name)}</div><div className="request-info"><strong>{contact.first_name} {contact.last_name}</strong><span>{contact.role} · {company?.name}</span><small>{[contact.email, contact.phone].filter(Boolean).join(' · ') || 'Sin datos de contacto'}</small></div><span className={`status status-${contact.status}`}>{STATUS[contact.status]}</span><div className="request-actions"><button onClick={() => setSelected({ ...contact })}>Revisar</button>{contact.status === 'pending' && <button className="accent-action" onClick={() => quickStatus(contact, 'published')}>Publicar</button>}{publicUrl && <button title="Copiar URL NFC permanente" onClick={() => copy(publicUrl)}><Copy size={17} /></button>}{contact.status === 'published' && <button onClick={() => quickStatus(contact, 'nfc_programmed')}>NFC listo</button>}{contact.status === 'nfc_programmed' && <button onClick={() => quickStatus(contact, 'delivered')}>Entregado</button>}</div></article>;
+          return <article className="request-card" key={contact.id}><div className="request-avatar">{initials(contact.first_name, contact.last_name)}</div><div className="request-info"><strong>{contact.first_name} {contact.last_name}</strong><span>{[normalizeRole(contact.role), company?.name].filter(Boolean).join(' · ')}</span><small>{[contact.email, contact.phone].filter(Boolean).join(' · ') || 'Sin datos de contacto'}</small></div><span className={`status status-${contact.status}`}>{STATUS[contact.status]}</span><div className="request-actions"><button onClick={() => setSelected({ ...contact })}>Revisar</button>{contact.status === 'pending' && <button className="accent-action" onClick={() => quickStatus(contact, 'published')}>Publicar</button>}{publicUrl && <button title="Copiar URL NFC permanente" onClick={() => copy(publicUrl)}><Copy size={17} /></button>}{contact.status === 'published' && <button onClick={() => quickStatus(contact, 'nfc_programmed')}>NFC listo</button>}{contact.status === 'nfc_programmed' && <button onClick={() => quickStatus(contact, 'delivered')}>Entregado</button>}</div></article>;
         })}</div>
       </> : <div className="companies-layout">
         <section><h2>Empresas activas</h2>{companies.map(c => <article className="company-row" key={c.id}>
@@ -563,6 +569,7 @@ function AdminDashboard({ session }) {
           <Field label="Dirección" value={newCompany.address} onChange={v => setNewCompany({ ...newCompany, address: v })} />
           <Field label="Sitio web" value={newCompany.website} onChange={v => setNewCompany({ ...newCompany, website: v })} />
           <Field label="Instagram" value={newCompany.instagram} onChange={v => setNewCompany({ ...newCompany, instagram: v })} />
+          <BusinessHoursEditor form={newCompany} setForm={setNewCompany} />
           <CompanyBrandFields form={newCompany} setForm={setNewCompany} logoFile={newLogoFile} setLogoFile={setNewLogoFile} />
           <button className="primary-button"><Plus size={18} />Crear empresa</button>
         </form></section>
@@ -591,6 +598,8 @@ function EditCompany({ company, onClose, onSaved }) {
   const [saving, setSaving] = useState(false);
   async function save(e) {
     e.preventDefault(); setError('');
+    if (form.show_business_hours && !form.business_hours) return setError('Configura primero el horario de atención.');
+    if (hoursError(form.business_hours)) return setError(hoursError(form.business_hours));
     if (!validProfileLimit(form.profile_limit)) return setError('Perfiles contratados debe ser un entero mínimo de 1.');
     setSaving(true);
     let logoUrl = form.logo_url || null;
@@ -600,7 +609,7 @@ function EditCompany({ company, onClose, onSaved }) {
       setSaving(false); return setError(uploadError.message);
     }
     const payload = {
-      profile_limit: Number(form.profile_limit),
+      ...hoursPayload(form), profile_limit: Number(form.profile_limit),
       name: String(form.name || '').trim(), slug: slugify(form.slug || form.name), access_code: String(form.access_code || '').trim().toUpperCase(),
       logo_text: String(form.logo_text || '').trim() || null, logo_url: logoUrl, logo_layout: form.logo_layout,
       show_brand_text: form.show_brand_text === true, tagline: String(form.tagline || '').trim() || null,
@@ -626,6 +635,7 @@ function EditCompany({ company, onClose, onSaved }) {
         <Field label="Instagram" value={form.instagram || ''} onChange={v => setForm({ ...form, instagram: v })} />
         <label className="setting-check"><input type="checkbox" checked={form.enabled !== false} onChange={e => setForm({ ...form, enabled: e.target.checked })} /><span><strong>Empresa activa</strong><small>Permite nuevos formularios y mantiene visibles las tarjetas publicadas.</small></span></label>
       </div><CompanyBrandFields form={form} setForm={setForm} logoFile={logoFile} setLogoFile={setLogoFile} /></div>
+      <BusinessHoursEditor form={form} setForm={setForm} />
       {error && <p className="form-error">{error}</p>}
       <div className="modal-actions"><button type="button" onClick={onClose}>Cancelar</button><button className="primary-button" disabled={saving}><Save size={17} />{saving ? 'Guardando…' : 'Guardar configuración'}</button></div>
     </form>
@@ -637,8 +647,9 @@ function EditContact({ contact, company, onClose, onSaved }) {
   const [error, setError] = useState('');
   async function save(e) {
     e.preventDefault();
+    if (roleError(form.role)) return setError(roleError(form.role));
     const phone = String(form.phone || '').trim() || null;
-    const payload = { first_name: form.first_name, last_name: form.last_name, role: form.role, phone, email: String(form.email || '').trim() || null, linkedin: String(form.linkedin || '').trim() || null, show_call: Boolean(phone && form.show_call), show_whatsapp: Boolean(phone && form.show_whatsapp), photo_url: form.photo_url || null, status: form.status, updated_at: new Date().toISOString() };
+    const payload = { first_name: form.first_name, last_name: form.last_name, role: normalizeRole(form.role), show_business_hours: form.show_business_hours ?? null, phone, email: String(form.email || '').trim() || null, linkedin: String(form.linkedin || '').trim() || null, show_call: Boolean(phone && form.show_call), show_whatsapp: Boolean(phone && form.show_whatsapp), photo_url: form.photo_url || null, status: form.status, updated_at: new Date().toISOString() };
     if (payload.status === 'published' && !contact.published_at) payload.published_at = new Date().toISOString();
     const { error: updateError } = await supabase.from('nfc_contacts').update(payload).eq('id', contact.id);
     if (updateError) setError(isProfileLimitError(updateError) ? PROFILE_LIMIT_MESSAGE : updateError.message); else onSaved();
@@ -648,10 +659,12 @@ function EditContact({ contact, company, onClose, onSaved }) {
     {contact.consent && <div className="consent-record"><ShieldCheck size={21} /><span><strong>Autorización registrada</strong><small>Respaldo guardado con la solicitud del {new Date(contact.created_at).toLocaleString('es-CL')}.</small></span></div>}
     <form onSubmit={save}>
       <div className="two-cols"><Field label="Nombre" value={form.first_name} onChange={v => setForm({ ...form, first_name: v })} required /><Field label="Apellidos" value={form.last_name} onChange={v => setForm({ ...form, last_name: v })} required /></div>
-      <Field label="Cargo" value={form.role} onChange={v => setForm({ ...form, role: v })} required />
+      <Field label="Cargo (opcional)" value={form.role || ''} onChange={v => setForm({ ...form, role: v })} />
       <div className="two-cols"><Field label="Teléfono (opcional)" value={form.phone || ''} onChange={v => setForm({ ...form, phone: v })} /><Field label="Correo (opcional)" type="email" value={form.email || ''} onChange={v => setForm({ ...form, email: v })} /></div>
       <Field label="LinkedIn (opcional)" value={form.linkedin || ''} onChange={v => setForm({ ...form, linkedin: v })} placeholder="linkedin.com/in/tu-perfil" />
       <ContactPreferences form={form} setForm={setForm} />
+      <label className="field"><span>Horario de atención</span><select value={form.show_business_hours == null ? 'inherit' : String(form.show_business_hours)} onChange={e => setForm({ ...form, show_business_hours: e.target.value === 'inherit' ? null : e.target.value === 'true' })}><option value="inherit">Heredar configuración de la empresa</option><option value="true">Mostrar horario de atención</option><option value="false">Ocultar horario de atención</option></select></label>
+      {(!company?.business_hours || hoursError(company.business_hours)) && <p>Primero debes configurar el horario de atención en Empresas.</p>}
       <div className="permanent-url"><strong>URL NFC permanente</strong><code>{form.public_id ? `${window.location.origin}/c/${form.public_id}` : 'Se generará automáticamente'}</code><small>Esta dirección no cambia aunque edites nombre, apellidos, cargo, teléfono, correo o LinkedIn.</small></div>
       <label className="field"><span>Estado</span><select value={form.status} onChange={e => setForm({ ...form, status: e.target.value })}>{Object.entries(STATUS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
       {error && <p className="form-error">{error}</p>}

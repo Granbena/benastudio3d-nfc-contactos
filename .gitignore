@@ -1,0 +1,14 @@
+/platform/node_modules/
+/platform/dist/
+/platform/.npm-cache/
+/platform/.local-check/
+
+# Local credentials and deployment tooling
+.vercel/
+.env
+.env.*
+node_modules/
+/supabase/.temp/
+
+# Operational report remains local; includes production identifiers and hashes.
+/docs/verification/despliegue.md

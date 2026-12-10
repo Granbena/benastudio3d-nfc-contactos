@@ -32,7 +32,8 @@ Deno.serve(async (req) => {
     const accessCode = text(body?.access_code, 40).toUpperCase();
     const firstName = text(body?.first_name, 80);
     const lastName = text(body?.last_name, 100);
-    const role = text(body?.role, 140);
+    const normalizedRole = String(body?.role ?? "").trim().replace(/\s+/g, " ");
+    const role = text(normalizedRole, 140) || null;
     const phone = text(body?.phone, 30) || null;
     const email = text(body?.email, 200).toLowerCase() || null;
     const linkedin = text(body?.linkedin, 500) || null;
@@ -40,8 +41,11 @@ Deno.serve(async (req) => {
     const websiteTrap = text(body?.website_confirm, 200);
 
     if (websiteTrap) return json({ ok: true });
-    if (!accessCode || !firstName || !lastName || !role || !consent) {
+    if (!accessCode || !firstName || !lastName || !consent) {
       return json({ error: "Faltan datos obligatorios." }, 400);
+    }
+    if (role && (normalizedRole.length < 2 || normalizedRole.length > 140)) {
+      return json({ error: "El cargo debe tener entre 2 y 140 caracteres." }, 400);
     }
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return json({ error: "El correo no tiene un formato válido." }, 400);
